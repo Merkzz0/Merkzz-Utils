@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 {
   "geode": "6.1.0",
   "gd": {
@@ -38,4 +39,46 @@
       "category": "editor"
     }
   }
+=======
+{
+  "geode": "6.1.0",
+  "gd": {
+    "win": "2.2091"
+  },
+  "id": "merkzz.utils",
+  "name": "Merkzz Utils",
+  "version": "v1.0.0",
+  "developer": "Merkzz",
+  "description": "Handy tools for the editor!",
+  "dependencies": {
+    "geode.node-ids": ">=v1.23.3"
+  },
+  "settings": {
+    "toggle-menu": {
+      "type": "keybind",
+      "name": "Toggle Menu On/Off",
+      "description": "Show or hide the menu in the editor",
+      "default": "F2",
+      "category": "editor"
+    },
+    "toggle-ruler": {
+      "type": "keybind",
+      "name": "Toggle Ruler",
+      "default": [],
+      "category": "editor"
+    },
+    "toggle-mirror": {
+      "type": "keybind",
+      "name": "Toggle Mirror",
+      "default": [],
+      "category": "editor"
+    },
+    "run-scatter": {
+      "type": "keybind",
+      "name": "Run Scatter",
+      "default": [],
+      "category": "editor"
+    }
+  }
+>>>>>>> d3479dc5bcad09c2bcd48f013dd7c40ece53accb
 }
