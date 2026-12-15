@@ -1,0 +1,12 @@
+# 1.0.0
+- First release.
+- **Ruler:** select two objects to see the distance in blocks and the time at each speed.
+- **Scatter:** randomize rotation, scale and position of your selection, plus random colors, with undo.
+- **Duplicate:** duplicate your selection in a line or a circle, with undo.
+- **Mirror:** build on one side and the other side is mirrored live.
+- **Align / Distribute:** align the selection to any edge or center, or space objects evenly, with undo.
+- **Gradient:** spread rotation, scale or position from a start to an end value across the selection, with undo.
+- **Z Random:** randomize Z-Order or Z-Layer within a range, with undo.
+- **Snap:** snap positions and rotation to a grid, with undo.
+- **Copy / Paste Values:** copy rotation, scale, position, colors, groups and Z values onto other objects.
+- Draggable menu with smooth open and close animations, adjustable color, size and opacity.
