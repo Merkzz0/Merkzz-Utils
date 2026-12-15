@@ -8,9 +8,7 @@
   "version": "v1.0.0",
   "developer": "Merkzz",
   "description": "Handy tools for the editor!",
-  "dependencies": {
-    "geode.node-ids": ">=v1.23.3"
-  },
+  "tags": [ "editor", "utility", "interface", "customization" ],
   "links": {
     "source": "https://github.com/Merkzz0/Merkzz-Utils"
   },
