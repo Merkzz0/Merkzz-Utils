@@ -9,10 +9,9 @@ A lot of tools for the editor, in a draggable menu you open with a keybind (set 
 - **Duplicate:** duplicate your selection in a line or a circle, with a set number of copies.
 - **Mirror:** build on one side and the other side is mirrored live.
 - **Align / Distribute:** line up the selection to the left, right, top, bottom or center, or space objects evenly.
-- **Gradient:** spread rotation, scale or position smoothly from a start value to an end value across the selection (position values are in blocks).
+- **Gradient:** spread rotation or scale smoothly from a start value to an end value across the selection.
 - **Z Random:** randomize the Z-Order or Z-Layer of your selection within a range you choose.
-- **Snap:** snap positions (and optionally rotation) to a grid size you choose.
-- **Copy / Paste Values:** copy rotation, scale, position, colors, groups and Z values from one object onto others, and pick exactly which ones to paste.
+- **Copy / Paste Values:** copy rotation, scale, position, colors, HSV, groups, Z values and object extras from one object onto others, and pick exactly which ones to paste.
 
 ## The menu
 

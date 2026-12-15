@@ -3,6 +3,7 @@
 #include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/ui/ColorPickPopup.hpp>
+#include <array>
 #include <random>
 #include <unordered_set>
 
@@ -17,15 +18,16 @@ static const int GROUP_FIRST[] = { 0, 2, 5 };
 static const float WIDTH = 120.f;
 static const float ROW = 16.f;
 static const float HEADER = 12.f;
-static const int MAIN_ROWS = 10;
-static const int LIST_ROWS[] = { 6, 8, 7, 4, 9, 6, 7, 4, 10, 4 };
+static const int MAIN_ROWS = 9;
+static const int LIST_ROWS[] = { 6, 8, 7, 4, 9, 7, 7, 12, 5 };
 static const char* Z_LAYER_NAMES[] = { "B5", "B4", "B3", "B2", "B1", "Default", "T1", "T2", "T3", "T4" };
 static const ZLayer Z_LAYER_VALUES[] = {
     ZLayer::B5, ZLayer::B4, ZLayer::B3, ZLayer::B2, ZLayer::B1,
     ZLayer::Default, ZLayer::T1, ZLayer::T2, ZLayer::T3, ZLayer::T4
 };
-static const char* GRADIENT_TARGETS[] = { "Rotation", "Scale", "Pos X", "Pos Y" };
-static const int FLAGS = 11;
+static const char* GRADIENT_TARGETS[] = { "Rotation", "Scale" };
+static const char* GRADIENT_ORDERS[] = { "Left to Right", "Right to Left", "Bottom to Top", "Top to Bottom" };
+static const int FLAGS = 13;
 static const int MIN_SIZE = 50;
 static const int MAX_SIZE = 125;
 static const int MIN_OPACITY = 20;
@@ -83,6 +85,29 @@ public:
     void ccTouchCancelled(CCTouch* touch, CCEvent*) override { ended(touch); }
 };
 
+// The "Edit Extras" style switches of an object
+static std::array<bool*, 16> extrasOf(GameObject* o) {
+    return {
+        &o->m_isDontFade, &o->m_isDontEnter, &o->m_hasNoEffects, &o->m_hasNoParticles,
+        &o->m_hasNoGlow, &o->m_isNoTouch, &o->m_isHighDetail, &o->m_isPassable,
+        &o->m_isHide, &o->m_isNonStickX, &o->m_isNonStickY, &o->m_isScaleStick,
+        &o->m_isExtraSticky, &o->m_isDontBoostX, &o->m_isDontBoostY, &o->m_isIceBlock
+    };
+}
+
+// Soft glow around a rectangle: thin rings that fade out, leaving the inside clear
+static void drawGlowAround(CCDrawNode* d, float x, float y, float w, float h, ccColor3B color, float strength) {
+    for (int i = 0; i < 8; i++) {
+        float o = i * 0.8f, t = 0.8f;
+        float fade = 1.f - i / 8.f;
+        auto col = premul(color, static_cast<GLubyte>(150 * fade * fade * strength));
+        fillRect(d, x - o - t, y + h + o, w + 2 * (o + t), t, col); // top
+        fillRect(d, x - o - t, y - o - t, w + 2 * (o + t), t, col); // bottom
+        fillRect(d, x - o - t, y - o, t, h + 2 * o, col);           // left
+        fillRect(d, x + w + o, y - o, t, h + 2 * o, col);           // right
+    }
+}
+
 class $modify(ToolsUI, EditorUI) {
     struct Saved {
         Ref<GameObject> obj;
@@ -93,6 +118,10 @@ class $modify(ToolsUI, EditorUI) {
         std::vector<short> groups;
         int zOrder = 0;
         ZLayer zLayer{};
+        std::array<bool, 16> extras{};
+        bool gripSlope = false;
+        ccHSVValue hsv[2]{};
+        bool usesHSV[2]{};
     };
     struct Pair {
         Ref<GameObject> src, copy;
@@ -150,9 +179,11 @@ class $modify(ToolsUI, EditorUI) {
         CCMenuItemSpriteExtra* layerToRow = nullptr;
         int layerFrom = 0;
         int layerTo = 9;
-        TextInput* snapSize = nullptr;
-        TextInput* snapRot = nullptr;
-        bool gradByY = false;
+        int gradOrder = 0;
+        int gradientIndex = -1;
+        CCNode* gradSub[2] = {}; // 0 = target, 1 = order
+        std::vector<CCMenuItemSpriteExtra*> gradTargets;
+        std::vector<CCMenuItemSpriteExtra*> gradOrders;
         TextInput* copies = nullptr;
         TextInput* stepX = nullptr;
         TextInput* stepY = nullptr;
@@ -165,6 +196,9 @@ class $modify(ToolsUI, EditorUI) {
         bool moved = false;
         CCPoint dragStart, panelStart;
         bool rgb = false;
+        bool glow = true;
+        CCDrawNode* mainGlow = nullptr;
+        std::vector<CCDrawNode*> listGlows;
         float hue = 0.f;
         std::vector<std::pair<CCLayerColor*, CCLabelBMFont*>> rows;
         CCDrawNode* draw = nullptr;
@@ -222,6 +256,10 @@ class $modify(ToolsUI, EditorUI) {
         auto headerDraw = CCDrawNode::create();
         header->addChild(headerDraw, -1);
         m_fields->headerDraw = headerDraw;
+        auto mainGlow = CCDrawNode::create();
+        header->addChild(mainGlow, -2);
+        m_fields->mainGlow = mainGlow;
+        m_fields->glow = Mod::get()->getSavedValue<bool>("glow", true);
         auto title = CCLabelBMFont::create("- Merkzz Utils", "chatFont.fnt");
         title->setScale(0.55f);
         title->setAnchorPoint({ 0.f, 0.5f });
@@ -251,6 +289,9 @@ class $modify(ToolsUI, EditorUI) {
             listY = y;
             parent->setTag(static_cast<int>(m_fields->dropdowns.size()));
             m_fields->dropdowns.push_back({ list, parent });
+            auto glow = CCDrawNode::create();
+            list->addChild(glow, -1);
+            m_fields->listGlows.push_back(glow);
             return parent;
             };
         auto listMenu = [](CCNode* list) {
@@ -339,22 +380,40 @@ class $modify(ToolsUI, EditorUI) {
         char const* alignNames[] = { "Align Left", "Align Right", "Align Top", "Align Bottom",
             "Center X", "Center Y", "Distribute X", "Distribute Y" };
         for (int k = 0; k < 8; k++) {
-            auto item = makeRow(alignMenu, alignNames[k], side, ly - k * ROW,
+            auto item = makeRow(alignMenu, alignNames[k], side, ly - (k + 1) * ROW,
                 menu_selector(ToolsUI::onAlign));
             item->setTag(k);
         }
-        makeRow(alignMenu, "Undo Align", side, ly - 8 * ROW, menu_selector(ToolsUI::onUndoScatter));
+        makeRow(alignMenu, "Undo Align", side, ly, menu_selector(ToolsUI::onUndoScatter));
 
         addGroup("Gradient  >", list, ly);
         auto gradMenu = listMenu(list);
         makeRow(gradMenu, "Apply Gradient", side, ly, menu_selector(ToolsUI::onGradient));
         makeRow(gradMenu, "Undo Gradient", side, ly - ROW, menu_selector(ToolsUI::onUndoScatter));
-        m_fields->gradTarget = std::clamp(Mod::get()->getSavedValue<int>("gradient-target", 0), 0, 3);
-        m_fields->gradByY = Mod::get()->getSavedValue<bool>("gradient-by-y", false);
-        m_fields->gradTargetRow = makeRow(gradMenu, "", side, ly - 2 * ROW,
-            menu_selector(ToolsUI::onGradientTarget));
-        m_fields->gradOrderRow = makeRow(gradMenu, "", side, ly - 3 * ROW,
-            menu_selector(ToolsUI::onGradientOrder));
+        m_fields->gradTarget = std::clamp(Mod::get()->getSavedValue<int>("gradient-target", 0), 0, 1);
+        m_fields->gradOrder = std::clamp(Mod::get()->getSavedValue<int>("gradient-order", 0), 0, 3);
+        m_fields->gradientIndex = static_cast<int>(m_fields->dropdowns.size()) - 1;
+        m_fields->gradTargetRow = addRow(gradMenu, "Target  >", side, ly - 2 * ROW,
+            menu_selector(ToolsUI::onGradientList));
+        m_fields->gradTargetRow->setTag(0);
+        m_fields->gradOrderRow = addRow(gradMenu, "Order  >", side, ly - 3 * ROW,
+            menu_selector(ToolsUI::onGradientList));
+        m_fields->gradOrderRow->setTag(1);
+        for (int i = 0; i < 2; i++) {
+            auto sub = CCNode::create();
+            sub->setVisible(false);
+            list->addChild(sub);
+            m_fields->gradSub[i] = sub;
+            auto subMenu = listMenu(sub);
+            for (int k = 0; k < (i == 0 ? 2 : 4); k++) {
+                auto item = addRow(subMenu, i == 0 ? GRADIENT_TARGETS[k] : GRADIENT_ORDERS[k],
+                    side + WIDTH + 1.f, ly - (2 + i + k) * ROW,
+                    i == 0 ? menu_selector(ToolsUI::onGradientTarget)
+                    : menu_selector(ToolsUI::onGradientOrder));
+                item->setTag(k);
+                (i == 0 ? m_fields->gradTargets : m_fields->gradOrders).push_back(item);
+            }
+        }
         updateGradientLabels();
         ly -= 3 * ROW;
         m_fields->gradStart = makeInput("Grad Start", "0", 9999.f);
@@ -375,14 +434,6 @@ class $modify(ToolsUI, EditorUI) {
         ly -= 4 * ROW;
         m_fields->zMin = makeInput("Z-Order Min", "-5", 1000.f);
         m_fields->zMax = makeInput("Z-Order Max", "5", 1000.f);
-
-        addGroup("Snap  >", list, ly);
-        auto snapMenu = listMenu(list);
-        makeRow(snapMenu, "Snap to Grid", side, ly, menu_selector(ToolsUI::onSnap));
-        makeRow(snapMenu, "Undo Snap", side, ly - ROW, menu_selector(ToolsUI::onUndoScatter));
-        ly -= ROW;
-        m_fields->snapSize = makeInput("Grid (blocks)", "1", 100.f);
-        m_fields->snapRot = makeInput("Rot Step (0=off)", "0", 180.f);
 
         addGroup("Values  >", list, ly);
         m_fields->valuesIndex = static_cast<int>(m_fields->dropdowns.size()) - 1;
@@ -418,8 +469,8 @@ class $modify(ToolsUI, EditorUI) {
                 menu_selector(ToolsUI::onBoth));
             both->setTag(g);
         }
-        char const* extra[] = { "Main Color", "Detail Color", "Group IDs", "Z-Order" };
-        for (int k = 0; k < 4; k++) {
+        char const* extra[] = { "Main Color", "Detail Color", "Group IDs", "Z-Order", "Extras", "HSV" };
+        for (int k = 0; k < 6; k++) {
             auto item = addRow(valueMenu, extra[k], side, ly - (6 + k) * ROW,
                 menu_selector(ToolsUI::onValueToggle));
             item->setTag(7 + k);
@@ -446,6 +497,10 @@ class $modify(ToolsUI, EditorUI) {
         m_fields->lockRow = addRow(settingsMenu, "Lock Position", side, ly - 3 * ROW,
             menu_selector(ToolsUI::onLock));
         setLit(m_fields->lockRow, m_fields->locked);
+
+        auto glowRow = addRow(settingsMenu, "Glow", side, ly - 4 * ROW,
+            menu_selector(ToolsUI::onGlow));
+        setLit(glowRow, m_fields->glow);
 
         float column3 = side + WIDTH + 1.f;
         for (int i = 0; i < 3; i++) {
@@ -503,9 +558,9 @@ class $modify(ToolsUI, EditorUI) {
         applyOpacity();
 
         auto info = CCLabelBMFont::create("", "bigFont.fnt");
-        info->setScale(0.35f);
+        info->setScale(0.28f);
         info->setAlignment(kCCTextAlignmentCenter);
-        info->setPosition({ win.width / 2, win.height - 60.f });
+        info->setPosition({ win.width / 2, win.height - 37.f });
         this->addChild(info, 100);
         m_fields->info = info;
 
@@ -562,10 +617,16 @@ class $modify(ToolsUI, EditorUI) {
             if (m_fields->dropdowns[i].first->isVisible()) open = i;
         }
         if (open < 0) return;
-        bool sub[3], set[3];
+        bool sub[3], set[3], grad[2];
+        for (int i = 0; i < 2; i++) grad[i] = m_fields->gradSub[i]->isVisible();
         for (int i = 0; i < 3; i++) sub[i] = m_fields->subList[i]->isVisible();
         for (int i = 0; i < 3; i++) set[i] = m_fields->settingsList[i]->isVisible();
         showDropdown(open);
+        if (open == m_fields->gradientIndex) {
+            for (int i = 0; i < 2; i++) m_fields->gradSub[i]->setVisible(grad[i]);
+            setLit(m_fields->gradTargetRow, grad[0]);
+            setLit(m_fields->gradOrderRow, grad[1]);
+        }
         if (open == m_fields->valuesIndex) {
             for (int i = 0; i < 3; i++) m_fields->subList[i]->setVisible(sub[i]);
         }
@@ -649,7 +710,39 @@ class $modify(ToolsUI, EditorUI) {
         recolor();
     }
 
+    void drawGlow() {
+        // rows directly in each list (nested lists not counted)
+        static const int rowsIn[] = { 6, 8, 7, 4, 9, 6, 7, 12, 5 };
+        auto color = accent();
+        float strength = m_fields->opacity;
+        if (m_fields->mainGlow) {
+            m_fields->mainGlow->clear();
+            if (m_fields->glow) {
+                bool open = m_fields->body->isVisible() && !m_fields->closing;
+                float below = open ? MAIN_ROWS * ROW : 0.f;
+                drawGlowAround(m_fields->mainGlow, 0.f, -below, WIDTH, HEADER + below, color, strength);
+            }
+        }
+        for (size_t i = 0; i < m_fields->listGlows.size(); i++) {
+            auto d = m_fields->listGlows[i];
+            d->clear();
+            if (!m_fields->glow) continue;
+            auto parent = m_fields->dropdowns[i].second;
+            // use the row's resting spot, not where its animation currently is
+            float rowY = i < m_fields->rowBase.size() ? m_fields->rowBase[i].y : parent->getPositionY();
+            float height = rowsIn[i] * ROW;
+            drawGlowAround(d, LEFT + WIDTH + 1.f, rowY + ROW / 2 - height, WIDTH, height, color, strength);
+        }
+    }
+
+    void onGlow(CCObject * sender) {
+        m_fields->glow = !m_fields->glow;
+        Mod::get()->setSavedValue<bool>("glow", m_fields->glow);
+        setLit(sender, m_fields->glow);
+    }
+
     void recolor() {
+        drawGlow();
         auto color = accent();
         auto last = m_fields->headerColor;
         if (!m_fields->headerDrawn || color.r != last.r || color.g != last.g || color.b != last.b) {
@@ -784,13 +877,14 @@ class $modify(ToolsUI, EditorUI) {
         }
         else {
             m_fields->body->setVisible(false);
+            recolor();
             movePanel(m_fields->panel->getPosition());
         }
     }
 
-    void switchSub(CCNode * *lists, int target) {
+    void switchSub(CCNode * *lists, int target, int count = 3) {
         float dx = m_fields->listShift < 0.f ? 14.f : -14.f;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < count; i++) {
             auto sub = lists[i];
             if (i == target) {
                 sub->setVisible(true);
@@ -808,7 +902,8 @@ class $modify(ToolsUI, EditorUI) {
 
     void showDropdown(int index, bool animate = false) {
         auto win = CCDirector::get()->getWinSize();
-        bool nested = index == m_fields->valuesIndex || index == m_fields->settingsIndex;
+        bool nested = index == m_fields->valuesIndex || index == m_fields->settingsIndex
+            || index == m_fields->gradientIndex;
         float columns = nested ? 3.f : 2.f;
         auto panel = m_fields->panel;
         float k = panel->getScale();
@@ -839,6 +934,15 @@ class $modify(ToolsUI, EditorUI) {
             list->setPositionY(std::max(0.f, -(panel->getPositionY() / k + bottom)));
             if (animate && i == index) {
                 slideIn(list, shift, list->getPositionY(), shift < 0.f ? 14.f : -14.f, 0.f);
+            }
+            if (i == m_fields->gradientIndex) {
+                for (auto sub : m_fields->gradSub) {
+                    sub->stopAllActions();
+                    sub->setVisible(false);
+                    sub->setPositionX(shift);
+                }
+                setLit(m_fields->gradTargetRow, false);
+                setLit(m_fields->gradOrderRow, false);
             }
             if (i == m_fields->valuesIndex) {
                 for (auto sub : m_fields->subList) {
@@ -994,7 +1098,34 @@ class $modify(ToolsUI, EditorUI) {
         s.groups = groupsOf(obj);
         s.zOrder = obj->m_zOrder;
         s.zLayer = obj->m_zLayer;
+        auto flags = extrasOf(obj);
+        for (size_t i = 0; i < flags.size(); i++) s.extras[i] = *flags[i];
+        s.gripSlope = obj->m_isGripSlope;
+        // 0 = main colour, 1 = detail colour
+        GJSpriteColor* colors[2] = { obj->m_baseColor, obj->m_detailColor };
+        for (int i = 0; i < 2; i++) {
+            if (!colors[i]) continue;
+            s.hsv[i] = colors[i]->m_hsv;
+            s.usesHSV[i] = colors[i]->m_usesHSV;
+        }
         return s;
+    }
+
+    void setExtras(GameObject * obj, Saved const& from) {
+        auto flags = extrasOf(obj);
+        for (size_t i = 0; i < flags.size(); i++) *flags[i] = from.extras[i];
+        obj->m_isGripSlope = from.gripSlope;
+    }
+
+    void setHSV(GameObject * obj, Saved const& from) {
+        GJSpriteColor* colors[2] = { obj->m_baseColor, obj->m_detailColor };
+        for (int i = 0; i < 2; i++) {
+            // skip objects that don't have this colour channel
+            if (!colors[i]) continue;
+            colors[i]->m_hsv = from.hsv[i];
+            colors[i]->m_usesHSV = from.usesHSV[i];
+        }
+        obj->updateObjectEditorColor();
     }
 
     void restore(Saved & s) {
@@ -1013,6 +1144,8 @@ class $modify(ToolsUI, EditorUI) {
         applyGroups(s.obj, s.groups);
         s.obj->m_zOrder = s.zOrder;
         s.obj->m_zLayer = s.zLayer;
+        setExtras(s.obj, s);
+        setHSV(s.obj, s);
     }
 
     void notify(char const* text) {
@@ -1173,6 +1306,8 @@ class $modify(ToolsUI, EditorUI) {
                 obj->m_zOrder = from.zOrder;
                 obj->m_zLayer = from.zLayer;
             }
+            if (paste[11]) setExtras(obj, from);
+            if (paste[12]) setHSV(obj, from);
         }
     }
 
@@ -1354,21 +1489,29 @@ class $modify(ToolsUI, EditorUI) {
     }
 
     void updateGradientLabels() {
-        setRowText(m_fields->gradTargetRow,
-            fmt::format("Target: {}", GRADIENT_TARGETS[m_fields->gradTarget]));
-        setRowText(m_fields->gradOrderRow,
-            m_fields->gradByY ? "Order: Bottom to Top" : "Order: Left to Right");
+        for (int k = 0; k < 4; k++) {
+            if (k < 2) setLit(m_fields->gradTargets[k], k == m_fields->gradTarget);
+            setLit(m_fields->gradOrders[k], k == m_fields->gradOrder);
+        }
     }
 
-    void onGradientTarget(CCObject*) {
-        m_fields->gradTarget = (m_fields->gradTarget + 1) % 4;
+    void onGradientList(CCObject * sender) {
+        int index = static_cast<CCNode*>(sender)->getTag();
+        bool open = !m_fields->gradSub[index]->isVisible();
+        switchSub(m_fields->gradSub, open ? index : -1, 2);
+        setLit(m_fields->gradTargetRow, open && index == 0);
+        setLit(m_fields->gradOrderRow, open && index == 1);
+    }
+
+    void onGradientTarget(CCObject * sender) {
+        m_fields->gradTarget = static_cast<CCNode*>(sender)->getTag();
         Mod::get()->setSavedValue<int>("gradient-target", m_fields->gradTarget);
         updateGradientLabels();
     }
 
-    void onGradientOrder(CCObject*) {
-        m_fields->gradByY = !m_fields->gradByY;
-        Mod::get()->setSavedValue<bool>("gradient-by-y", m_fields->gradByY);
+    void onGradientOrder(CCObject * sender) {
+        m_fields->gradOrder = static_cast<CCNode*>(sender)->getTag();
+        Mod::get()->setSavedValue<int>("gradient-order", m_fields->gradOrder);
         updateGradientLabels();
     }
 
@@ -1376,12 +1519,15 @@ class $modify(ToolsUI, EditorUI) {
         auto objects = beginEdit(2);
         if (objects.empty()) return;
 
-        bool byY = m_fields->gradByY;
+        // 0 = left to right, 1 = right to left, 2 = bottom to top, 3 = top to bottom
+        bool byY = m_fields->gradOrder >= 2;
+        bool backwards = m_fields->gradOrder % 2 == 1;
         std::sort(objects.begin(), objects.end(), [byY](GameObject* a, GameObject* b) {
             auto p = a->getPosition(), q = b->getPosition();
             if (byY) return p.y != q.y ? p.y < q.y : p.x < q.x;
             return p.x != q.x ? p.x < q.x : p.y < q.y;
             });
+        if (backwards) std::reverse(objects.begin(), objects.end());
 
         float from = readSigned(m_fields->gradStart);
         float to = readSigned(m_fields->gradEnd);
@@ -1399,12 +1545,6 @@ class $modify(ToolsUI, EditorUI) {
                 obj->updateCustomScaleY(scale);
                 break;
             }
-            case 2:
-                shiftObject(obj, { value * 30.f - obj->getPosition().x, 0.f });
-                break;
-            default:
-                shiftObject(obj, { 0.f, value * 30.f - obj->getPosition().y });
-                break;
             }
         }
     }
@@ -1447,34 +1587,30 @@ class $modify(ToolsUI, EditorUI) {
         }
     }
 
-    void onSnap(CCObject*) {
-        float grid = readSigned(m_fields->snapSize) * 30.f;
-        if (grid < 1.f) return notify("Grid size must be above 0");
-        float rotStep = read(m_fields->snapRot);
-        auto objects = beginEdit(1);
-        if (objects.empty()) return;
-        auto snap = [grid](float v) { return 15.f + std::round((v - 15.f) / grid) * grid; };
-        for (auto obj : objects) {
-            auto pos = obj->getPosition();
-            shiftObject(obj, { snap(pos.x) - pos.x, snap(pos.y) - pos.y });
-            if (rotStep > 0.f) {
-                obj->setRotation(std::round(obj->getRotation() / rotStep) * rotStep);
-            }
-        }
-    }
-
     void onSetAxis(CCObject*) {
         auto objects = selection();
         auto win = CCDirector::get()->getWinSize();
-        m_fields->axis = objects.empty()
-            ? m_editorLayer->m_objectLayer->convertToNodeSpace({ win.width / 2, win.height / 2 })
-            : objects[0]->getPosition();
+        if (objects.empty()) {
+            // middle of the visible area: the bottom toolbar covers part of the screen
+            auto point = m_editorLayer->m_objectLayer->convertToNodeSpace(
+                { win.width / 2, (win.height + m_toolbarHeight) / 2 });
+            // snap to half a block so mirrored objects stay on the grid
+            m_fields->axis = CCPoint(std::round(point.x / 15.f) * 15.f, std::round(point.y / 15.f) * 15.f);
+        }
+        else {
+            m_fields->axis = objects[0]->getPosition();
+        }
         m_fields->hasAxis = true;
     }
 
     void onMirror(CCObject * sender) {
         if (!m_fields->hasAxis) onSetAxis(nullptr);
         m_fields->mirror = !m_fields->mirror;
+        // turning mirror off unlinks the copies, so each can be edited on its own
+        if (!m_fields->mirror) {
+            syncPairs();
+            m_fields->pairs.clear();
+        }
         setLit(sender, m_fields->mirror);
         setLit(m_fields->mirrorParent, true);
     }
