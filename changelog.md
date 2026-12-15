@@ -1,3 +1,10 @@
+# 1.1.0
+- **Duplicate:** now has its own sub-menu for each shape. Added **Spiral**, **Grid** and **Wave** next to Line and Circle.
+- **Random:** replaces Z Random and is split into Z-Order, Z-Layer, Rotation and Scale sub-menus. Rotation and Scale pick a random value between a min and a max, and Rotation can snap to an angle. All with undo.
+- **Presets:** new tab with 3 slots to save and load your tool settings (scatter, duplicate, gradient, random ranges and paste toggles).
+- **Keybinds:** new optional keybinds for Undo Last Action, Duplicate (last used shape) and Apply Gradient.
+- Your saved values from 1.0.0 carry over.
+
 # 1.0.0
 - First release.
 - **Ruler:** select two objects to see the distance in blocks and the time at each speed.

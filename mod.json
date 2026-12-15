@@ -37,6 +37,26 @@
       "name": "Run Scatter",
       "default": [],
       "category": "editor"
+    },
+    "undo-last": {
+      "type": "keybind",
+      "name": "Undo Last Action",
+      "description": "Undo the last duplicate or edit made with the menu",
+      "default": [],
+      "category": "editor"
+    },
+    "duplicate-last": {
+      "type": "keybind",
+      "name": "Duplicate (Last Used)",
+      "description": "Repeat the duplicate shape you used last (line, circle, spiral, grid or wave)",
+      "default": [],
+      "category": "editor"
+    },
+    "apply-gradient": {
+      "type": "keybind",
+      "name": "Apply Gradient",
+      "default": [],
+      "category": "editor"
     }
   }
 }

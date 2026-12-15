@@ -18,8 +18,8 @@ static const int GROUP_FIRST[] = { 0, 2, 5 };
 static const float WIDTH = 120.f;
 static const float ROW = 16.f;
 static const float HEADER = 12.f;
-static const int MAIN_ROWS = 9;
-static const int LIST_ROWS[] = { 6, 8, 7, 4, 9, 7, 7, 12, 5 };
+static const int MAIN_ROWS = 10;
+static const int LIST_ROWS[] = { 6, 8, 9, 4, 9, 7, 6, 12, 5, 5 };
 static const char* Z_LAYER_NAMES[] = { "B5", "B4", "B3", "B2", "B1", "Default", "T1", "T2", "T3", "T4" };
 static const ZLayer Z_LAYER_VALUES[] = {
     ZLayer::B5, ZLayer::B4, ZLayer::B3, ZLayer::B2, ZLayer::B1,
@@ -41,6 +41,13 @@ static const float LEFT = 110.f;
 static const int LABEL = 100;
 
 static const int PRIORITY = -400;
+
+// nested dropdown lists (see Fields::nests)
+static const int NEST_DUP = 0;
+static const int NEST_RANDOM = 1;
+static const int NEST_PRESET = 2;
+static const int PRESETS = 3;
+static const float kPi = 3.14159265f;
 
 static ccColor4F premul(ccColor3B c, GLubyte a) {
     float f = a / 255.f;
@@ -115,6 +122,12 @@ class $modify(ToolsUI, EditorUI) {
         CCPoint axis;
         bool horizontal;
     };
+    // a dropdown whose rows each open their own list in a third column
+    struct Nest {
+        int index = -1;
+        std::vector<CCNode*> subs;
+        std::vector<CCMenuItemSpriteExtra*> parents;
+    };
     struct Fields {
         CCNode* panel = nullptr;
         CCNode* body = nullptr;
@@ -175,6 +188,24 @@ class $modify(ToolsUI, EditorUI) {
         TextInput* stepX = nullptr;
         TextInput* stepY = nullptr;
         TextInput* stepAngle = nullptr;
+        TextInput* spiralAngle = nullptr;
+        TextInput* spiralGrowth = nullptr;
+        TextInput* gridCols = nullptr;
+        TextInput* gridRows = nullptr;
+        TextInput* gridGapX = nullptr;
+        TextInput* gridGapY = nullptr;
+        TextInput* waveStep = nullptr;
+        TextInput* waveAmp = nullptr;
+        TextInput* waveCycles = nullptr;
+        TextInput* rotMin = nullptr;
+        TextInput* rotMax = nullptr;
+        TextInput* rotSnap = nullptr;
+        TextInput* scaleMin = nullptr;
+        TextInput* scaleMax = nullptr;
+        Nest nests[3];
+        std::vector<std::pair<std::string, TextInput*>> inputs;
+        CCMenuItemSpriteExtra* presetRow[PRESETS] = {};
+        int lastUndo = 0; // 0 = edit snapshots, 1 = duplicate
         std::vector<Ref<GameObject>> created;
         bool hasCopy = false;
         bool hidden = true;
@@ -259,6 +290,7 @@ class $modify(ToolsUI, EditorUI) {
         body->addChild(menu);
         menu->setTouchPriority(PRIORITY);
         float side = LEFT + WIDTH + 1.f;
+        float col3 = side + WIDTH + 1.f;
 
         auto addGroup = [&](char const* text, CCNode*& list, float& listY) {
             y -= ROW;
@@ -298,16 +330,15 @@ class $modify(ToolsUI, EditorUI) {
         makeRow(scatterMenu, "Scatter", side, ly, menu_selector(ToolsUI::onScatter));
         makeRow(scatterMenu, "Undo Scatter", side, ly - ROW, menu_selector(ToolsUI::onUndoScatter));
         ly -= ROW;
-        auto makeInput = [&](char const* name, char const* value, float max) {
-            ly -= ROW;
+        auto makeInputAt = [&](CCNode* parent, float x, float y, char const* name, char const* value, float max) {
             auto back = makeBox(WIDTH, ROW, { 40, 40, 40 }, 240);
-            back->setPosition({ side, ly - ROW / 2 });
-            list->addChild(back);
+            back->setPosition({ x, y - ROW / 2 });
+            parent->addChild(back);
             auto label = CCLabelBMFont::create(name, "chatFont.fnt");
             label->setScale(0.55f);
             label->setAnchorPoint({ 0.f, 0.5f });
-            label->setPosition({ side + 5.f, ly });
-            list->addChild(label);
+            label->setPosition({ x + 5.f, y });
+            parent->addChild(label);
             auto input = TextInput::create(80.f, "0");
             input->setCommonFilter(CommonFilter::Float);
             input->setString(Mod::get()->getSavedValue<std::string>(name, value));
@@ -319,9 +350,31 @@ class $modify(ToolsUI, EditorUI) {
                 Mod::get()->setSavedValue<std::string>(name, std::string(input->getString()));
                 });
             input->setScale(0.48f);
-            input->setPosition({ side + WIDTH - 24.f, ly });
-            list->addChild(input);
+            input->setPosition({ x + WIDTH - 24.f, y });
+            parent->addChild(input);
+            m_fields->inputs.push_back({ name, input });
             return input;
+            };
+        auto makeInput = [&](char const* name, char const* value, float max) {
+            ly -= ROW;
+            return makeInputAt(list, side, ly, name, value, max);
+            };
+        // opens the nested list n of the group that was just added
+        auto newNest = [&](int nest) {
+            m_fields->nests[nest].index = static_cast<int>(m_fields->dropdowns.size()) - 1;
+            };
+        // a row in the group's list that opens its own third column list
+        auto addSub = [&](int nest, CCMenu* menu, CCNode* parentList, std::string const& text, float rowY) {
+            auto& n = m_fields->nests[nest];
+            int i = static_cast<int>(n.subs.size());
+            auto parent = addRow(menu, text.c_str(), side, rowY, menu_selector(ToolsUI::onNested));
+            parent->setTag(nest * 10 + i);
+            auto sub = CCNode::create();
+            sub->setVisible(false);
+            parentList->addChild(sub);
+            n.subs.push_back(sub);
+            n.parents.push_back(parent);
+            return sub;
             };
         m_fields->rot = makeInput("Rotate (0-180)", "180", 180.f);
         m_fields->scale = makeInput("Scale (0-1)", "0.2", 1.f);
@@ -332,15 +385,37 @@ class $modify(ToolsUI, EditorUI) {
         m_fields->colMax = makeInput("Color Max", "100", 999.f);
 
         addGroup("Duplicate  >", list, ly);
+        newNest(NEST_DUP);
         auto dupMenu = listMenu(list);
-        makeRow(dupMenu, "Duplicate Line", side, ly, menu_selector(ToolsUI::onDupLine));
-        makeRow(dupMenu, "Duplicate Circle", side, ly - ROW, menu_selector(ToolsUI::onDupCircle));
-        makeRow(dupMenu, "Undo Duplicate", side, ly - 2 * ROW, menu_selector(ToolsUI::onUndoDup));
-        ly -= 2 * ROW;
-        m_fields->copies = makeInput("Copies (1-50)", "3", 50.f);
-        m_fields->stepX = makeInput("Step X (blocks)", "2", 500.f);
-        m_fields->stepY = makeInput("Step Y (blocks)", "0", 500.f);
-        m_fields->stepAngle = makeInput("Step Angle", "45", 360.f);
+        auto lineSub = addSub(NEST_DUP, dupMenu, list, "Line  >", ly);
+        auto circleSub = addSub(NEST_DUP, dupMenu, list, "Circle  >", ly - ROW);
+        auto spiralSub = addSub(NEST_DUP, dupMenu, list, "Spiral  >", ly - 2 * ROW);
+        auto gridSub = addSub(NEST_DUP, dupMenu, list, "Grid  >", ly - 3 * ROW);
+        auto waveSub = addSub(NEST_DUP, dupMenu, list, "Wave  >", ly - 4 * ROW);
+        makeRow(dupMenu, "Undo Duplicate", side, ly - 5 * ROW, menu_selector(ToolsUI::onUndoDup));
+        m_fields->copies = makeInputAt(list, side, ly - 6 * ROW, "Copies (1-50)", "3", 50.f);
+
+        makeRow(listMenu(lineSub), "Duplicate Line", col3, ly, menu_selector(ToolsUI::onDupLine));
+        m_fields->stepX = makeInputAt(lineSub, col3, ly - ROW, "Step X (blocks)", "2", 500.f);
+        m_fields->stepY = makeInputAt(lineSub, col3, ly - 2 * ROW, "Step Y (blocks)", "0", 500.f);
+
+        makeRow(listMenu(circleSub), "Duplicate Circle", col3, ly - ROW, menu_selector(ToolsUI::onDupCircle));
+        m_fields->stepAngle = makeInputAt(circleSub, col3, ly - 2 * ROW, "Step Angle", "45", 360.f);
+
+        makeRow(listMenu(spiralSub), "Duplicate Spiral", col3, ly - 2 * ROW, menu_selector(ToolsUI::onDupSpiral));
+        m_fields->spiralAngle = makeInputAt(spiralSub, col3, ly - 3 * ROW, "Spiral Angle", "30", 360.f);
+        m_fields->spiralGrowth = makeInputAt(spiralSub, col3, ly - 4 * ROW, "Growth (blocks)", "1", 100.f);
+
+        makeRow(listMenu(gridSub), "Duplicate Grid", col3, ly - 3 * ROW, menu_selector(ToolsUI::onDupGrid));
+        m_fields->gridCols = makeInputAt(gridSub, col3, ly - 4 * ROW, "Columns (1-20)", "3", 20.f);
+        m_fields->gridRows = makeInputAt(gridSub, col3, ly - 5 * ROW, "Rows (1-20)", "3", 20.f);
+        m_fields->gridGapX = makeInputAt(gridSub, col3, ly - 6 * ROW, "Gap X (blocks)", "2", 500.f);
+        m_fields->gridGapY = makeInputAt(gridSub, col3, ly - 7 * ROW, "Gap Y (blocks)", "2", 500.f);
+
+        makeRow(listMenu(waveSub), "Duplicate Wave", col3, ly - 4 * ROW, menu_selector(ToolsUI::onDupWave));
+        m_fields->waveStep = makeInputAt(waveSub, col3, ly - 5 * ROW, "Wave Step X", "2", 500.f);
+        m_fields->waveAmp = makeInputAt(waveSub, col3, ly - 6 * ROW, "Amplitude", "3", 500.f);
+        m_fields->waveCycles = makeInputAt(waveSub, col3, ly - 7 * ROW, "Cycles", "1", 50.f);
 
         m_fields->mirrorParent = addGroup("Mirror  >", list, ly);
         auto mirrorMenu = listMenu(list);
@@ -396,21 +471,37 @@ class $modify(ToolsUI, EditorUI) {
         m_fields->gradStart = makeInput("Grad Start", "0", 9999.f);
         m_fields->gradEnd = makeInput("Grad End", "90", 9999.f);
 
-        addGroup("Z Random  >", list, ly);
-        auto zMenu = listMenu(list);
-        makeRow(zMenu, "Randomize Z-Order", side, ly, menu_selector(ToolsUI::onRandomZOrder));
-        makeRow(zMenu, "Randomize Z-Layer", side, ly - ROW, menu_selector(ToolsUI::onRandomZLayer));
-        makeRow(zMenu, "Undo Z Random", side, ly - 2 * ROW, menu_selector(ToolsUI::onUndoScatter));
+        addGroup("Random  >", list, ly);
+        newNest(NEST_RANDOM);
+        auto randMenu = listMenu(list);
+        auto zOrderSub = addSub(NEST_RANDOM, randMenu, list, "Z-Order  >", ly);
+        auto zLayerSub = addSub(NEST_RANDOM, randMenu, list, "Z-Layer  >", ly - ROW);
+        auto rotSub = addSub(NEST_RANDOM, randMenu, list, "Rotation  >", ly - 2 * ROW);
+        auto scaleSub = addSub(NEST_RANDOM, randMenu, list, "Scale  >", ly - 3 * ROW);
+        makeRow(randMenu, "Undo Random", side, ly - 4 * ROW, menu_selector(ToolsUI::onUndoScatter));
+
+        makeRow(listMenu(zOrderSub), "Randomize Z-Order", col3, ly, menu_selector(ToolsUI::onRandomZOrder));
+        m_fields->zMin = makeInputAt(zOrderSub, col3, ly - ROW, "Z-Order Min", "-5", 1000.f);
+        m_fields->zMax = makeInputAt(zOrderSub, col3, ly - 2 * ROW, "Z-Order Max", "5", 1000.f);
+
+        auto zLayerMenu = listMenu(zLayerSub);
+        makeRow(zLayerMenu, "Randomize Z-Layer", col3, ly - ROW, menu_selector(ToolsUI::onRandomZLayer));
         m_fields->layerFrom = std::clamp(Mod::get()->getSavedValue<int>("z-layer-from", 0), 0, 9);
         m_fields->layerTo = std::clamp(Mod::get()->getSavedValue<int>("z-layer-to", 9), 0, 9);
-        m_fields->layerFromRow = makeRow(zMenu, "", side, ly - 3 * ROW,
+        m_fields->layerFromRow = makeRow(zLayerMenu, "", col3, ly - 2 * ROW,
             menu_selector(ToolsUI::onLayerFrom));
-        m_fields->layerToRow = makeRow(zMenu, "", side, ly - 4 * ROW,
+        m_fields->layerToRow = makeRow(zLayerMenu, "", col3, ly - 3 * ROW,
             menu_selector(ToolsUI::onLayerTo));
         updateLayerLabels();
-        ly -= 4 * ROW;
-        m_fields->zMin = makeInput("Z-Order Min", "-5", 1000.f);
-        m_fields->zMax = makeInput("Z-Order Max", "5", 1000.f);
+
+        makeRow(listMenu(rotSub), "Randomize Rotation", col3, ly - 2 * ROW, menu_selector(ToolsUI::onRandomRotation));
+        m_fields->rotMin = makeInputAt(rotSub, col3, ly - 3 * ROW, "Rotation Min", "0", 360.f);
+        m_fields->rotMax = makeInputAt(rotSub, col3, ly - 4 * ROW, "Rotation Max", "360", 360.f);
+        m_fields->rotSnap = makeInputAt(rotSub, col3, ly - 5 * ROW, "Snap Angle", "0", 360.f);
+
+        makeRow(listMenu(scaleSub), "Randomize Scale", col3, ly - 3 * ROW, menu_selector(ToolsUI::onRandomScale));
+        m_fields->scaleMin = makeInputAt(scaleSub, col3, ly - 4 * ROW, "Scale Min", "0.5", 10.f);
+        m_fields->scaleMax = makeInputAt(scaleSub, col3, ly - 5 * ROW, "Scale Max", "1.5", 10.f);
 
         addGroup("Values  >", list, ly);
         m_fields->valuesIndex = static_cast<int>(m_fields->dropdowns.size()) - 1;
@@ -454,6 +545,19 @@ class $modify(ToolsUI, EditorUI) {
             m_fields->flag[7 + k] = item;
         }
         refreshValues();
+
+        addGroup("Presets  >", list, ly);
+        newNest(NEST_PRESET);
+        auto presetMenu = listMenu(list);
+        for (int p = 0; p < PRESETS; p++) {
+            auto sub = addSub(NEST_PRESET, presetMenu, list, fmt::format("Preset {}  >", p + 1), ly - p * ROW);
+            m_fields->presetRow[p] = m_fields->nests[NEST_PRESET].parents.back();
+            auto subMenu = listMenu(sub);
+            makeRow(subMenu, "Save Here", col3, ly - p * ROW, menu_selector(ToolsUI::onPresetSave))->setTag(p);
+            makeRow(subMenu, "Load", col3, ly - (p + 1) * ROW, menu_selector(ToolsUI::onPresetLoad))->setTag(p);
+            makeRow(subMenu, "Clear", col3, ly - (p + 2) * ROW, menu_selector(ToolsUI::onPresetClear))->setTag(p);
+        }
+        refreshPresets();
 
         addGroup("Settings  >", list, ly);
         m_fields->settingsIndex = static_cast<int>(m_fields->dropdowns.size()) - 1;
@@ -591,6 +695,10 @@ class $modify(ToolsUI, EditorUI) {
         }
         if (open < 0) return;
         bool sub[3], set[3], grad[2];
+        std::vector<bool> nest[3];
+        for (int n = 0; n < 3; n++) {
+            for (auto s : m_fields->nests[n].subs) nest[n].push_back(s->isVisible());
+        }
         for (int i = 0; i < 2; i++) grad[i] = m_fields->gradSub[i]->isVisible();
         for (int i = 0; i < 3; i++) sub[i] = m_fields->subList[i]->isVisible();
         for (int i = 0; i < 3; i++) set[i] = m_fields->settingsList[i]->isVisible();
@@ -605,6 +713,13 @@ class $modify(ToolsUI, EditorUI) {
         }
         if (open == m_fields->settingsIndex) {
             for (int i = 0; i < 3; i++) m_fields->settingsList[i]->setVisible(set[i]);
+        }
+        for (int n = 0; n < 3; n++) {
+            if (open != m_fields->nests[n].index) continue;
+            for (size_t k = 0; k < nest[n].size(); k++) {
+                m_fields->nests[n].subs[k]->setVisible(nest[n][k]);
+                setLit(m_fields->nests[n].parents[k], nest[n][k]);
+            }
         }
     }
 
@@ -845,6 +960,9 @@ class $modify(ToolsUI, EditorUI) {
         auto win = CCDirector::get()->getWinSize();
         bool nested = index == m_fields->valuesIndex || index == m_fields->settingsIndex
             || index == m_fields->gradientIndex;
+        for (auto& n : m_fields->nests) {
+            if (index >= 0 && n.index == index) nested = true;
+        }
         float columns = nested ? 3.f : 2.f;
         auto panel = m_fields->panel;
         float k = panel->getScale();
@@ -899,6 +1017,15 @@ class $modify(ToolsUI, EditorUI) {
                     sub->setPositionX(shift);
                 }
             }
+            for (auto& n : m_fields->nests) {
+                if (n.index != i) continue;
+                for (size_t k = 0; k < n.subs.size(); k++) {
+                    n.subs[k]->stopAllActions();
+                    n.subs[k]->setVisible(false);
+                    n.subs[k]->setPositionX(shift);
+                    setLit(n.parents[k], false);
+                }
+            }
             bool mirrorOn = parent == m_fields->mirrorParent && m_fields->mirror;
             bool rulerOn = parent == m_fields->rulerParent && m_fields->ruler;
             setLit(parent, i == index || mirrorOn || rulerOn);
@@ -912,6 +1039,82 @@ class $modify(ToolsUI, EditorUI) {
         bool open = m_fields->dropdowns[index].first->isVisible();
         showDropdown(open ? -1 : index, true);
         Mod::get()->setSavedValue<int>("last-dropdown", open ? -1 : index);
+    }
+
+    void onNested(CCObject * sender) {
+        int tag = static_cast<CCNode*>(sender)->getTag();
+        auto& n = m_fields->nests[tag / 10];
+        int i = tag % 10;
+        bool open = !n.subs[i]->isVisible();
+        switchSub(n.subs.data(), open ? i : -1, static_cast<int>(n.subs.size()));
+        for (int k = 0; k < static_cast<int>(n.parents.size()); k++) {
+            setLit(n.parents[k], open && k == i);
+        }
+    }
+
+    void refreshPresets() {
+        for (int p = 0; p < PRESETS; p++) {
+            bool used = Mod::get()->getSavedValue<bool>(fmt::format("preset-{}-used", p), false);
+            setRowText(m_fields->presetRow[p], fmt::format("Preset {}: {}  >", p + 1, used ? "Saved" : "Empty"));
+        }
+    }
+
+    void onPresetSave(CCObject * sender) {
+        int slot = static_cast<CCNode*>(sender)->getTag();
+        auto mod = Mod::get();
+        for (auto& [name, input] : m_fields->inputs) {
+            mod->setSavedValue<std::string>(fmt::format("preset-{}-{}", slot, name), std::string(input->getString()));
+        }
+        mod->setSavedValue<int>(fmt::format("preset-{}-gradient-target", slot), m_fields->gradTarget);
+        mod->setSavedValue<int>(fmt::format("preset-{}-gradient-order", slot), m_fields->gradOrder);
+        mod->setSavedValue<int>(fmt::format("preset-{}-z-layer-from", slot), m_fields->layerFrom);
+        mod->setSavedValue<int>(fmt::format("preset-{}-z-layer-to", slot), m_fields->layerTo);
+        for (int i = 0; i < FLAGS; i++) {
+            mod->setSavedValue<bool>(fmt::format("preset-{}-flag-{}", slot, i), m_fields->paste[i]);
+        }
+        mod->setSavedValue<bool>(fmt::format("preset-{}-used", slot), true);
+        refreshPresets();
+        notify(fmt::format("Saved preset {}", slot + 1).c_str());
+    }
+
+    void onPresetLoad(CCObject * sender) {
+        int slot = static_cast<CCNode*>(sender)->getTag();
+        auto mod = Mod::get();
+        if (!mod->getSavedValue<bool>(fmt::format("preset-{}-used", slot), false)) {
+            return notify("This preset is empty");
+        }
+        for (auto& [name, input] : m_fields->inputs) {
+            auto text = mod->getSavedValue<std::string>(
+                fmt::format("preset-{}-{}", slot, name), std::string(input->getString()));
+            input->setString(text);
+            mod->setSavedValue<std::string>(name, text);
+        }
+        m_fields->gradTarget = std::clamp(mod->getSavedValue<int>(
+            fmt::format("preset-{}-gradient-target", slot), m_fields->gradTarget), 0, 1);
+        m_fields->gradOrder = std::clamp(mod->getSavedValue<int>(
+            fmt::format("preset-{}-gradient-order", slot), m_fields->gradOrder), 0, 3);
+        m_fields->layerFrom = std::clamp(mod->getSavedValue<int>(
+            fmt::format("preset-{}-z-layer-from", slot), m_fields->layerFrom), 0, 9);
+        m_fields->layerTo = std::clamp(mod->getSavedValue<int>(
+            fmt::format("preset-{}-z-layer-to", slot), m_fields->layerTo), 0, 9);
+        mod->setSavedValue<int>("gradient-target", m_fields->gradTarget);
+        mod->setSavedValue<int>("gradient-order", m_fields->gradOrder);
+        mod->setSavedValue<int>("z-layer-from", m_fields->layerFrom);
+        mod->setSavedValue<int>("z-layer-to", m_fields->layerTo);
+        for (int i = 0; i < FLAGS; i++) {
+            setFlag(i, mod->getSavedValue<bool>(fmt::format("preset-{}-flag-{}", slot, i), m_fields->paste[i]));
+        }
+        updateGradientLabels();
+        updateLayerLabels();
+        refreshValues();
+        notify(fmt::format("Loaded preset {}", slot + 1).c_str());
+    }
+
+    void onPresetClear(CCObject * sender) {
+        int slot = static_cast<CCNode*>(sender)->getTag();
+        Mod::get()->setSavedValue<bool>(fmt::format("preset-{}-used", slot), false);
+        refreshPresets();
+        notify(fmt::format("Cleared preset {}", slot + 1).c_str());
     }
 
     void chooseDirection(bool horizontal) {
@@ -954,6 +1157,24 @@ class $modify(ToolsUI, EditorUI) {
 
     void keyScatter() {
         onScatter(nullptr);
+    }
+
+    void keyUndo() {
+        if (m_fields->lastUndo == 1 && !m_fields->created.empty()) {
+            onUndoDup(nullptr);
+            return notify("Undid duplicate");
+        }
+        if (m_fields->undo.empty()) return notify("Nothing to undo");
+        onUndoScatter(nullptr);
+        notify("Undid last edit");
+    }
+
+    void keyDuplicate() {
+        duplicateSelection(std::clamp(Mod::get()->getSavedValue<int>("last-duplicate", 0), 0, 4));
+    }
+
+    void keyGradient() {
+        onGradient(nullptr);
     }
 
     void restoreDropdown(bool animate = false) {
@@ -1227,7 +1448,7 @@ class $modify(ToolsUI, EditorUI) {
         if (objects.empty()) return notify("Select objects to paste onto");
         auto& from = m_fields->clipboard;
         auto& paste = m_fields->paste;
-        m_fields->undo.clear();
+        startUndo();
         for (auto obj : objects) {
             m_fields->undo.push_back(snapshot(obj));
             if (paste[0]) obj->setRotationX(from.rotX);
@@ -1268,7 +1489,7 @@ class $modify(ToolsUI, EditorUI) {
         float scale = read(m_fields->scale);
         float move = read(m_fields->move);
 
-        m_fields->undo.clear();
+        startUndo();
         for (auto obj : objects) {
             m_fields->undo.push_back(
                 snapshot(obj));
@@ -1278,6 +1499,11 @@ class $modify(ToolsUI, EditorUI) {
             obj->updateCustomScaleY(obj->m_scaleY * factor);
             this->moveObject(obj, { rand(move), rand(move) });
         }
+    }
+
+    void startUndo() {
+        m_fields->undo.clear();
+        m_fields->lastUndo = 0;
     }
 
     void onUndoScatter(CCObject*) {
@@ -1299,7 +1525,7 @@ class $modify(ToolsUI, EditorUI) {
         int lo = std::clamp(static_cast<int>(read(m_fields->colMin)), 0, 999);
         int hi = std::clamp(static_cast<int>(read(m_fields->colMax)), 0, 999);
         if (lo > hi) std::swap(lo, hi);
-        m_fields->undo.clear();
+        startUndo();
         for (auto obj : objects) {
             m_fields->undo.push_back(snapshot(obj));
             obj->setMainColorMode(std::uniform_int_distribution<int>(lo, hi)(RNG));
@@ -1307,13 +1533,28 @@ class $modify(ToolsUI, EditorUI) {
         }
     }
 
-    void duplicateSelection(bool circle) {
+    // 0 = line, 1 = circle, 2 = spiral, 3 = grid, 4 = wave
+    void duplicateSelection(int mode) {
         auto objects = selection();
         if (objects.empty()) return notify("Select objects to duplicate");
         int count = std::clamp(static_cast<int>(read(m_fields->copies)), 1, 50);
         float stepX = readSigned(m_fields->stepX) * 30.f;
         float stepY = readSigned(m_fields->stepY) * 30.f;
         float angle = readSigned(m_fields->stepAngle);
+        float spiralAngle = readSigned(m_fields->spiralAngle);
+        float spiralGrowth = readSigned(m_fields->spiralGrowth) * 30.f;
+        float gapX = readSigned(m_fields->gridGapX) * 30.f;
+        float gapY = readSigned(m_fields->gridGapY) * 30.f;
+        float waveStep = readSigned(m_fields->waveStep) * 30.f;
+        float waveAmp = readSigned(m_fields->waveAmp) * 30.f;
+        float waveCycles = read(m_fields->waveCycles);
+        int cols = std::clamp(static_cast<int>(read(m_fields->gridCols)), 1, 20);
+        int rows = std::clamp(static_cast<int>(read(m_fields->gridRows)), 1, 20);
+        if (mode == 3) {
+            // every cell of the grid except the one the selection already sits in
+            count = cols * rows - 1;
+            if (count < 1) return notify("The grid needs at least 2 cells");
+        }
 
         auto bounds = [](std::vector<GameObject*> const& list) {
             CCPoint lo = list[0]->getPosition(), hi = lo;
@@ -1330,6 +1571,8 @@ class $modify(ToolsUI, EditorUI) {
         auto data = this->copyObjects(source, true, true);
 
         m_fields->created.clear();
+        m_fields->lastUndo = 1;
+        Mod::get()->setSavedValue<int>("last-duplicate", mode);
         for (int k = 1; k <= count; k++) {
             auto made = this->pasteObjects(data, true, true);
             if (!made) continue;
@@ -1337,20 +1580,37 @@ class $modify(ToolsUI, EditorUI) {
             for (auto obj : CCArrayExt<GameObject*>(made)) list.push_back(obj);
             if (list.empty()) continue;
             CCPoint shift = center - bounds(list);
-            float radians = angle * k * 3.14159265f / 180.f;
             for (auto obj : list) {
                 auto pos = obj->getPosition();
-                CCPoint target;
-                if (circle) {
+                CCPoint target = pos + shift;
+                switch (mode) {
+                case 1: {
+                    float radians = angle * k * kPi / 180.f;
                     auto d = pos + shift - center;
                     target = center + CCPoint{
                         d.x * std::cos(radians) - d.y * std::sin(radians),
                         d.x * std::sin(radians) + d.y * std::cos(radians)
                     };
                     obj->setRotation(obj->getRotation() - angle * k);
+                    break;
                 }
-                else {
-                    target = pos + shift + CCPoint{ stepX * k, stepY * k };
+                case 2: {
+                    float radians = spiralAngle * k * kPi / 180.f;
+                    float radius = spiralGrowth * k;
+                    target = target + CCPoint{ std::cos(radians) * radius, std::sin(radians) * radius };
+                    break;
+                }
+                case 3:
+                    target = target + CCPoint{ gapX * (k % cols), gapY * (k / cols) };
+                    break;
+                case 4: {
+                    float phase = 2.f * kPi * waveCycles * k / count;
+                    target = target + CCPoint{ waveStep * k, waveAmp * std::sin(phase) };
+                    break;
+                }
+                default:
+                    target = target + CCPoint{ stepX * k, stepY * k };
+                    break;
                 }
                 this->moveObject(obj, target - pos);
                 m_fields->created.push_back(obj);
@@ -1361,8 +1621,11 @@ class $modify(ToolsUI, EditorUI) {
         notify(fmt::format("Created {} copies", m_fields->created.size()).c_str());
     }
 
-    void onDupLine(CCObject*) { duplicateSelection(false); }
-    void onDupCircle(CCObject*) { duplicateSelection(true); }
+    void onDupLine(CCObject*) { duplicateSelection(0); }
+    void onDupCircle(CCObject*) { duplicateSelection(1); }
+    void onDupSpiral(CCObject*) { duplicateSelection(2); }
+    void onDupGrid(CCObject*) { duplicateSelection(3); }
+    void onDupWave(CCObject*) { duplicateSelection(4); }
 
     void onUndoDup(CCObject*) {
         auto alive = levelObjects();
@@ -1381,7 +1644,7 @@ class $modify(ToolsUI, EditorUI) {
                 : "Select objects first");
             return {};
         }
-        m_fields->undo.clear();
+        startUndo();
         for (auto obj : objects) m_fields->undo.push_back(snapshot(obj));
         return objects;
     }
@@ -1528,6 +1791,31 @@ class $modify(ToolsUI, EditorUI) {
         }
     }
 
+    void onRandomRotation(CCObject*) {
+        auto objects = beginEdit(1);
+        if (objects.empty()) return;
+        float lo = readSigned(m_fields->rotMin), hi = readSigned(m_fields->rotMax);
+        if (lo > hi) std::swap(lo, hi);
+        float snap = read(m_fields->rotSnap);
+        for (auto obj : objects) {
+            float value = hi - lo < 0.0001f ? lo : std::uniform_real_distribution<float>(lo, hi)(RNG);
+            if (snap > 0.f) value = std::round(value / snap) * snap;
+            obj->setRotation(value);
+        }
+    }
+
+    void onRandomScale(CCObject*) {
+        auto objects = beginEdit(1);
+        if (objects.empty()) return;
+        float lo = std::max(0.1f, read(m_fields->scaleMin)), hi = std::max(0.1f, read(m_fields->scaleMax));
+        if (lo > hi) std::swap(lo, hi);
+        for (auto obj : objects) {
+            float value = hi - lo < 0.0001f ? lo : std::uniform_real_distribution<float>(lo, hi)(RNG);
+            obj->updateCustomScaleX(value);
+            obj->updateCustomScaleY(value);
+        }
+    }
+
     void onSetAxis(CCObject*) {
         auto objects = selection();
         auto win = CCDirector::get()->getWinSize();
@@ -1663,5 +1951,17 @@ $execute{
     listenForKeybindSettingPresses("run-scatter", [](Keybind const&, bool down, bool repeat, double) {
         if (!down || repeat) return;
         if (auto ui = EditorUI::get()) static_cast<ToolsUI*>(ui)->keyScatter();
+    });
+    listenForKeybindSettingPresses("undo-last", [](Keybind const&, bool down, bool repeat, double) {
+        if (!down || repeat) return;
+        if (auto ui = EditorUI::get()) static_cast<ToolsUI*>(ui)->keyUndo();
+    });
+    listenForKeybindSettingPresses("duplicate-last", [](Keybind const&, bool down, bool repeat, double) {
+        if (!down || repeat) return;
+        if (auto ui = EditorUI::get()) static_cast<ToolsUI*>(ui)->keyDuplicate();
+    });
+    listenForKeybindSettingPresses("apply-gradient", [](Keybind const&, bool down, bool repeat, double) {
+        if (!down || repeat) return;
+        if (auto ui = EditorUI::get()) static_cast<ToolsUI*>(ui)->keyGradient();
     });
 }
