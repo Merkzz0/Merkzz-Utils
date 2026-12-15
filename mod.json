@@ -5,7 +5,7 @@
   },
   "id": "merkzz.utils",
   "name": "Merkzz Utils",
-  "version": "v1.0.0",
+  "version": "v1.1.0",
   "developer": "Merkzz",
   "description": "Handy tools for the editor!",
   "tags": [ "editor", "utility", "interface", "customization" ],
