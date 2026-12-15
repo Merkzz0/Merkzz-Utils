@@ -17,7 +17,7 @@ A lot of tools for the editor, in a draggable menu you open with a keybind (set 
 ## The menu
 
 - Drag the top bar to move it, and click it to collapse or expand.
-- Change its color (or use RGB mode), size and opacity in the Settings group, and lock its position if you want.
+- Change its color (or use RGB mode) and size in the Settings group, and lock its position if you want.
 - It shows up the first time you open the editor, then only when you press the keybind.
 
 ## Keybinds

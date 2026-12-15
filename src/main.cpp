@@ -19,7 +19,7 @@ static const float WIDTH = 120.f;
 static const float ROW = 16.f;
 static const float HEADER = 12.f;
 static const int MAIN_ROWS = 10;
-static const int LIST_ROWS[] = { 6, 8, 9, 4, 9, 7, 6, 12, 5, 5 };
+static const int LIST_ROWS[] = { 6, 8, 9, 4, 9, 7, 6, 12, 5, 3 };
 static const char* Z_LAYER_NAMES[] = { "B5", "B4", "B3", "B2", "B1", "Default", "T1", "T2", "T3", "T4" };
 static const ZLayer Z_LAYER_VALUES[] = {
     ZLayer::B5, ZLayer::B4, ZLayer::B3, ZLayer::B2, ZLayer::B1,
@@ -30,8 +30,6 @@ static const char* GRADIENT_ORDERS[] = { "Left to Right", "Right to Left", "Bott
 static const int FLAGS = 13;
 static const int MIN_SIZE = 50;
 static const int MAX_SIZE = 125;
-static const int MIN_OPACITY = 20;
-static const int MAX_OPACITY = 100;
 static const int STEP = 5;
 static const float ANIM_TIME = 0.12f;
 static const float ANIM_DELAY = 0.01f;
@@ -148,15 +146,13 @@ class $modify(ToolsUI, EditorUI) {
         CCNode* subList[3] = {};
         int valuesIndex = -1;
         int settingsIndex = -1;
-        CCNode* settingsList[3] = {};
+        CCNode* settingsList[2] = {};
         CCMenuItemSpriteExtra* sizeParent = nullptr;
-        CCMenuItemSpriteExtra* opacityParent = nullptr;
-        CCNode* sliderBack[2] = {};
-        CCNode* sliderKnob[2] = {};
-        CCLabelBMFont* sliderLabel[2] = {};
-        int sliderValue[2] = { 100, 100 };
+        CCNode* sliderBack[1] = {};
+        CCNode* sliderKnob[1] = {};
+        CCLabelBMFont* sliderLabel[1] = {};
+        int sliderValue[1] = { 100 };
         int activeSlider = -1;
-        float opacity = 1.f;
         std::vector<BoxInfo> boxes;
         bool locked = false;
         CCMenuItemSpriteExtra* lockRow = nullptr;
@@ -234,8 +230,6 @@ class $modify(ToolsUI, EditorUI) {
     bool init(LevelEditorLayer * editor) {
         if (!EditorUI::init(editor)) return false;
         auto win = CCDirector::get()->getWinSize();
-        m_fields->opacity = std::clamp(Mod::get()->getSavedValue<int>("menu-opacity", 100),
-            MIN_OPACITY, MAX_OPACITY) / 100.f;
         m_fields->locked = Mod::get()->getSavedValue<bool>("locked", false);
 
         auto panel = CCNode::create();
@@ -377,7 +371,7 @@ class $modify(ToolsUI, EditorUI) {
             return sub;
             };
         m_fields->rot = makeInput("Rotate (0-180)", "180", 180.f);
-        m_fields->scale = makeInput("Scale (0-1)", "0.2", 1.f);
+        m_fields->scale = makeInput("Scale", "0.2", 99999.f);
         m_fields->move = makeInput("Move (0-300)", "10", 300.f);
         ly -= ROW;
         makeRow(scatterMenu, "Random Color", side, ly, menu_selector(ToolsUI::onRandomColor));
@@ -393,7 +387,8 @@ class $modify(ToolsUI, EditorUI) {
         auto gridSub = addSub(NEST_DUP, dupMenu, list, "Grid  >", ly - 3 * ROW);
         auto waveSub = addSub(NEST_DUP, dupMenu, list, "Wave  >", ly - 4 * ROW);
         makeRow(dupMenu, "Undo Duplicate", side, ly - 5 * ROW, menu_selector(ToolsUI::onUndoDup));
-        m_fields->copies = makeInputAt(list, side, ly - 6 * ROW, "Copies (1-50)", "3", 50.f);
+        m_fields->copies = makeInputAt(list, side, ly - 6 * ROW, "Copies", "3", 1e9f);
+        m_fields->copies->setMaxCharCount(9);
 
         makeRow(listMenu(lineSub), "Duplicate Line", col3, ly, menu_selector(ToolsUI::onDupLine));
         m_fields->stepX = makeInputAt(lineSub, col3, ly - ROW, "Step X (blocks)", "2", 500.f);
@@ -570,17 +565,12 @@ class $modify(ToolsUI, EditorUI) {
             fmt::format("Menu Size: {}%  >", size).c_str(), side, ly - ROW,
             menu_selector(ToolsUI::onSettingsList));
         m_fields->sizeParent->setTag(1);
-        int opacity = static_cast<int>(m_fields->opacity * 100.f + 0.5f);
-        m_fields->opacityParent = addRow(settingsMenu,
-            fmt::format("Menu Opacity: {}%  >", opacity).c_str(), side, ly - 2 * ROW,
-            menu_selector(ToolsUI::onSettingsList));
-        m_fields->opacityParent->setTag(2);
-        m_fields->lockRow = addRow(settingsMenu, "Lock Position", side, ly - 3 * ROW,
+        m_fields->lockRow = addRow(settingsMenu, "Lock Position", side, ly - 2 * ROW,
             menu_selector(ToolsUI::onLock));
         setLit(m_fields->lockRow, m_fields->locked);
 
         float column3 = side + WIDTH + 1.f;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 2; i++) {
             auto sub = CCNode::create();
             sub->setVisible(false);
             list->addChild(sub);
@@ -621,7 +611,6 @@ class $modify(ToolsUI, EditorUI) {
             setSlider(i, value);
             };
         buildSlider(0, size);
-        buildSlider(1, opacity);
 
         bool open = Mod::get()->getSavedValue<bool>("window-open", false);
         body->setVisible(open);
@@ -632,7 +621,7 @@ class $modify(ToolsUI, EditorUI) {
             });
         this->schedule(schedule_selector(ToolsUI::rainbow));
         if (open) restoreDropdown();
-        applyOpacity();
+        recolor();
 
         auto info = CCLabelBMFont::create("", "bigFont.fnt");
         info->setScale(0.28f);
@@ -694,14 +683,14 @@ class $modify(ToolsUI, EditorUI) {
             if (m_fields->dropdowns[i].first->isVisible()) open = i;
         }
         if (open < 0) return;
-        bool sub[3], set[3], grad[2];
+        bool sub[3], set[2], grad[2];
         std::vector<bool> nest[3];
         for (int n = 0; n < 3; n++) {
             for (auto s : m_fields->nests[n].subs) nest[n].push_back(s->isVisible());
         }
         for (int i = 0; i < 2; i++) grad[i] = m_fields->gradSub[i]->isVisible();
         for (int i = 0; i < 3; i++) sub[i] = m_fields->subList[i]->isVisible();
-        for (int i = 0; i < 3; i++) set[i] = m_fields->settingsList[i]->isVisible();
+        for (int i = 0; i < 2; i++) set[i] = m_fields->settingsList[i]->isVisible();
         showDropdown(open);
         if (open == m_fields->gradientIndex) {
             for (int i = 0; i < 2; i++) m_fields->gradSub[i]->setVisible(grad[i]);
@@ -712,7 +701,7 @@ class $modify(ToolsUI, EditorUI) {
             for (int i = 0; i < 3; i++) m_fields->subList[i]->setVisible(sub[i]);
         }
         if (open == m_fields->settingsIndex) {
-            for (int i = 0; i < 3; i++) m_fields->settingsList[i]->setVisible(set[i]);
+            for (int i = 0; i < 2; i++) m_fields->settingsList[i]->setVisible(set[i]);
         }
         for (int n = 0; n < 3; n++) {
             if (open != m_fields->nests[n].index) continue;
@@ -736,7 +725,7 @@ class $modify(ToolsUI, EditorUI) {
     void drawBox(BoxInfo & b) {
         b.node->clear();
         fillRect(b.node, 0.f, 0.f, b.w, b.h,
-            premul(b.color, static_cast<GLubyte>(b.alpha * m_fields->opacity)));
+            premul(b.color, b.alpha));
     }
 
     CCDrawNode* makeBox(float w, float h, ccColor3B color, GLubyte alpha = 255) {
@@ -745,12 +734,6 @@ class $modify(ToolsUI, EditorUI) {
         m_fields->boxes.push_back({ node, w, h, color, alpha });
         drawBox(m_fields->boxes.back());
         return node;
-    }
-
-    void applyOpacity() {
-        for (auto& b : m_fields->boxes) drawBox(b);
-        m_fields->headerDrawn = false;
-        recolor();
     }
 
     CCMenuItemSpriteExtra* makeRow(CCMenu * menu, char const* text, float x, float y, SEL_MenuHandler callback) {
@@ -806,7 +789,7 @@ class $modify(ToolsUI, EditorUI) {
             m_fields->headerColor = color;
             m_fields->headerDraw->clear();
             fillRect(m_fields->headerDraw, 0.f, 0.f, WIDTH, HEADER,
-                premul(color, static_cast<GLubyte>(255 * m_fields->opacity)));
+                premul(color, 255));
         }
         for (auto& [stripe, label] : m_fields->rows) {
             bool on = stripe->getTag() == 1;
@@ -1346,21 +1329,21 @@ class $modify(ToolsUI, EditorUI) {
     void onSettingsList(CCObject * sender) {
         int index = static_cast<CCNode*>(sender)->getTag();
         bool open = !m_fields->settingsList[index]->isVisible();
-        switchSub(m_fields->settingsList, open ? index : -1);
+        switchSub(m_fields->settingsList, open ? index : -1, 2);
     }
 
     void setSlider(int i, int value) {
-        int lo = i == 0 ? MIN_SIZE : MIN_OPACITY;
-        int hi = i == 0 ? MAX_SIZE : MAX_OPACITY;
+        int lo = MIN_SIZE;
+        int hi = MAX_SIZE;
         float t = (value - lo) / static_cast<float>(hi - lo);
         m_fields->sliderKnob[i]->setPosition({ SLIDER_PAD + t * SLIDER_W, ROW * 0.5f });
         m_fields->sliderLabel[i]->setString(
-            fmt::format("{}: {}%", i == 0 ? "Size" : "Opacity", value).c_str());
+            fmt::format("Size: {}%", value).c_str());
     }
 
     bool sliderBegan(CCTouch * touch) {
         if (CCScene::get()->getChildByType<FLAlertLayer>(0)) return false;
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 1; i++) {
             auto back = m_fields->sliderBack[i];
             if (!back) continue;
             bool shown = true;
@@ -1379,30 +1362,21 @@ class $modify(ToolsUI, EditorUI) {
 
     void dragSlider(CCTouch * touch) {
         int i = m_fields->activeSlider;
-        int lo = i == 0 ? MIN_SIZE : MIN_OPACITY;
-        int hi = i == 0 ? MAX_SIZE : MAX_OPACITY;
+        int lo = MIN_SIZE;
+        int hi = MAX_SIZE;
         auto point = m_fields->sliderBack[i]->convertToNodeSpace(touch->getLocation());
         float t = std::clamp((point.x - SLIDER_PAD) / SLIDER_W, 0.f, 1.f);
         int steps = static_cast<int>(std::round(t * (hi - lo) / STEP));
         int value = lo + steps * STEP;
         m_fields->sliderValue[i] = value;
         setSlider(i, value);
-        if (i == 1) {
-            m_fields->opacity = value / 100.f;
-            applyOpacity();
-        }
     }
 
     void sliderEnded() {
         int i = m_fields->activeSlider;
         if (i < 0) return;
         m_fields->activeSlider = -1;
-        if (i == 0) return applySize();
-        int value = m_fields->sliderValue[1];
-        Mod::get()->setSavedValue<int>("menu-opacity", value);
-        auto label = rowImage(m_fields->opacityParent)->getChildByTag(LABEL);
-        static_cast<CCLabelBMFont*>(label)->setString(
-            fmt::format("Menu Opacity: {}%  >", value).c_str());
+        applySize();
     }
 
     void applySize() {
@@ -1537,7 +1511,8 @@ class $modify(ToolsUI, EditorUI) {
     void duplicateSelection(int mode) {
         auto objects = selection();
         if (objects.empty()) return notify("Select objects to duplicate");
-        int count = std::clamp(static_cast<int>(read(m_fields->copies)), 1, 50);
+        // no upper limit on purpose, huge numbers will just take a while
+        int count = std::max(1, static_cast<int>(std::min(read(m_fields->copies), 1e9f)));
         float stepX = readSigned(m_fields->stepX) * 30.f;
         float stepY = readSigned(m_fields->stepY) * 30.f;
         float angle = readSigned(m_fields->stepAngle);

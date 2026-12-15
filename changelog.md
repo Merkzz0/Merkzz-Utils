@@ -3,7 +3,9 @@
 - **Random:** replaces Z Random and is split into Z-Order, Z-Layer, Rotation and Scale sub-menus. Rotation and Scale pick a random value between a min and a max, and Rotation can snap to an angle. All with undo.
 - **Presets:** new tab with 3 slots to save and load your tool settings (scatter, duplicate, gradient, random ranges and paste toggles).
 - **Keybinds:** new optional keybinds for Undo Last Action, Duplicate (last used shape) and Apply Gradient.
-- Your saved values from 1.0.0 carry over.
+- **Scatter:** the Scale input no longer stops at 1, so you can use bigger values.
+- Removed the menu opacity setting.
+- Your saved settings from 1.0.0 carry over, except the Scatter Scale and Duplicate Copies inputs, which go back to their defaults once.
 
 # 1.0.0
 - First release.
