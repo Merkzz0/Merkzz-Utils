@@ -95,19 +95,6 @@ static std::array<bool*, 16> extrasOf(GameObject* o) {
     };
 }
 
-// Soft glow around a rectangle: thin rings that fade out, leaving the inside clear
-static void drawGlowAround(CCDrawNode* d, float x, float y, float w, float h, ccColor3B color, float strength) {
-    for (int i = 0; i < 8; i++) {
-        float o = i * 0.8f, t = 0.8f;
-        float fade = 1.f - i / 8.f;
-        auto col = premul(color, static_cast<GLubyte>(150 * fade * fade * strength));
-        fillRect(d, x - o - t, y + h + o, w + 2 * (o + t), t, col); // top
-        fillRect(d, x - o - t, y - o - t, w + 2 * (o + t), t, col); // bottom
-        fillRect(d, x - o - t, y - o, t, h + 2 * o, col);           // left
-        fillRect(d, x + w + o, y - o, t, h + 2 * o, col);           // right
-    }
-}
-
 class $modify(ToolsUI, EditorUI) {
     struct Saved {
         Ref<GameObject> obj;
@@ -196,9 +183,6 @@ class $modify(ToolsUI, EditorUI) {
         bool moved = false;
         CCPoint dragStart, panelStart;
         bool rgb = false;
-        bool glow = true;
-        CCDrawNode* mainGlow = nullptr;
-        std::vector<CCDrawNode*> listGlows;
         float hue = 0.f;
         std::vector<std::pair<CCLayerColor*, CCLabelBMFont*>> rows;
         CCDrawNode* draw = nullptr;
@@ -256,10 +240,6 @@ class $modify(ToolsUI, EditorUI) {
         auto headerDraw = CCDrawNode::create();
         header->addChild(headerDraw, -1);
         m_fields->headerDraw = headerDraw;
-        auto mainGlow = CCDrawNode::create();
-        header->addChild(mainGlow, -2);
-        m_fields->mainGlow = mainGlow;
-        m_fields->glow = Mod::get()->getSavedValue<bool>("glow", true);
         auto title = CCLabelBMFont::create("- Merkzz Utils", "chatFont.fnt");
         title->setScale(0.55f);
         title->setAnchorPoint({ 0.f, 0.5f });
@@ -289,9 +269,6 @@ class $modify(ToolsUI, EditorUI) {
             listY = y;
             parent->setTag(static_cast<int>(m_fields->dropdowns.size()));
             m_fields->dropdowns.push_back({ list, parent });
-            auto glow = CCDrawNode::create();
-            list->addChild(glow, -1);
-            m_fields->listGlows.push_back(glow);
             return parent;
             };
         auto listMenu = [](CCNode* list) {
@@ -497,10 +474,6 @@ class $modify(ToolsUI, EditorUI) {
         m_fields->lockRow = addRow(settingsMenu, "Lock Position", side, ly - 3 * ROW,
             menu_selector(ToolsUI::onLock));
         setLit(m_fields->lockRow, m_fields->locked);
-
-        auto glowRow = addRow(settingsMenu, "Glow", side, ly - 4 * ROW,
-            menu_selector(ToolsUI::onGlow));
-        setLit(glowRow, m_fields->glow);
 
         float column3 = side + WIDTH + 1.f;
         for (int i = 0; i < 3; i++) {
@@ -710,39 +683,7 @@ class $modify(ToolsUI, EditorUI) {
         recolor();
     }
 
-    void drawGlow() {
-        // rows directly in each list (nested lists not counted)
-        static const int rowsIn[] = { 6, 8, 7, 4, 9, 6, 7, 12, 5 };
-        auto color = accent();
-        float strength = m_fields->opacity;
-        if (m_fields->mainGlow) {
-            m_fields->mainGlow->clear();
-            if (m_fields->glow) {
-                bool open = m_fields->body->isVisible() && !m_fields->closing;
-                float below = open ? MAIN_ROWS * ROW : 0.f;
-                drawGlowAround(m_fields->mainGlow, 0.f, -below, WIDTH, HEADER + below, color, strength);
-            }
-        }
-        for (size_t i = 0; i < m_fields->listGlows.size(); i++) {
-            auto d = m_fields->listGlows[i];
-            d->clear();
-            if (!m_fields->glow) continue;
-            auto parent = m_fields->dropdowns[i].second;
-            // use the row's resting spot, not where its animation currently is
-            float rowY = i < m_fields->rowBase.size() ? m_fields->rowBase[i].y : parent->getPositionY();
-            float height = rowsIn[i] * ROW;
-            drawGlowAround(d, LEFT + WIDTH + 1.f, rowY + ROW / 2 - height, WIDTH, height, color, strength);
-        }
-    }
-
-    void onGlow(CCObject * sender) {
-        m_fields->glow = !m_fields->glow;
-        Mod::get()->setSavedValue<bool>("glow", m_fields->glow);
-        setLit(sender, m_fields->glow);
-    }
-
     void recolor() {
-        drawGlow();
         auto color = accent();
         auto last = m_fields->headerColor;
         if (!m_fields->headerDrawn || color.r != last.r || color.g != last.g || color.b != last.b) {
